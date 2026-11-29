@@ -1,8 +1,8 @@
 'use strict';
 // Scope both fetches and cleanup to this app, even on a shared Pages origin.
 const PREFIX='dgc-fairway-hud-'+encodeURIComponent(new URL(self.registration.scope).pathname)+'-';
-const CACHE=PREFIX+'2026-11-16-57fea518e982106d';
-const FILES=['./','index.html','style.css','fonts/archivo-italic-latin.woff2','fonts/OFL.txt','course-data.js','course.geojson','geometry.js','minimap.js','slope-data.js','minimap-view.js','app.js','field-log.js','icon.svg','terrain-notice.html','.well-known/meta-wearables-manifest.json'];
+const CACHE=PREFIX+'2026-11-29-analytics';
+const FILES=['./','index.html','style.css','fonts/archivo-italic-latin.woff2','fonts/OFL.txt','course-data.js','course.geojson','geometry.js','minimap.js','slope-data.js','minimap-view.js','analytics.js','app.js','field-log.js','icon.svg','terrain-notice.html','.well-known/meta-wearables-manifest.json'];
 const URLS=FILES.map(file=>new URL(file,self.registration.scope).href);
 self.addEventListener('install',event=>{
   event.waitUntil(caches.open(CACHE).then(cache=>cache.addAll(URLS)));

@@ -7,6 +7,27 @@
   const preferenceKey='dgc-fairway-hud-display-v1';
   let hudHidden=false, yardageOnly=false;
   let fieldLog=null, loggedMap=false;
+  let analyticsStarted=false, lastScreen='';
+  function track(name,props) {
+    try { if(typeof window.rvTrack==='function')window.rvTrack(name,props); }
+    catch(error) { /* Keep app behavior independent of analytics availability. */ }
+  }
+  function trackScreen() {
+    if(!analyticsStarted)return;
+    const screen=!lensOnly && $('pin-editor').open ? 'pin_editor' : hudHidden ? 'hud_hidden' : !$('minimap-panel').hasAttribute('hidden') ? (onGreen ? 'green_view' : 'minimap') : 'yardage';
+    const key=mode+':'+screen;
+    if(key===lastScreen)return;
+    lastScreen=key;track('screen_view',{screen,mode});
+  }
+  function startAnalytics() {
+    if(analyticsStarted || !window.rvAnalyticsReady)return;
+    analyticsStarted=true;
+    track('app_open',{mode,display:lensOnly?'glasses':'phone'});
+    trackScreen();
+  }
+  function appendFieldLog(row) {
+    if(fieldLog.append(row))track('field_log_saved',{count:fieldLog.count()});
+  }
   try {
     const saved=JSON.parse(localStorage.getItem(preferenceKey));
     hudHidden=saved?.hudHidden===true;yardageOnly=saved?.yardageOnly===true;
@@ -25,10 +46,10 @@
     $('yardage-only').checked=yardageOnly;
   }
   function toggleHUD() {
-    hudHidden=!hudHidden;saveDisplay();render('toggle');
+    hudHidden=!hudHidden;saveDisplay();render('toggle');track('hud_toggled',{on:!hudHidden});
     if(lensOnly)document.querySelector('.lens').focus({preventScroll:true});
   }
-  function toggleYardage() { yardageOnly=!yardageOnly;saveDisplay();render('toggle'); }
+  function toggleYardage() { yardageOnly=!yardageOnly;saveDisplay();render('toggle');track('yardage_toggled',{on:yardageOnly}); }
   let nearGreen=false, onGreen=false, pin=null, pinFrame=null, watchGeneration=0, requestedAt=0;
   const terrainProvider=m.provider(window.GOLF_SLOPE);
   const MAX_AGE = 20000, MAX_ACCURACY = 30, MAX_RANGE = 5000;
@@ -42,6 +63,7 @@
     ['front','center','back'].forEach(id => { $(id).textContent = '--';$(id).classList.remove('long-yardage'); });
     $('minimap-panel').setAttribute('hidden','');nearGreen=false;onGreen=false;
     logMapSwitch(false,undefined,'gps-lost');
+    trackScreen();
   }
   function drawPinEditor() {
     pinFrame=view.editor($('pin-map'),selected.geometry.coordinates[0],pin || g.center(selected.geometry.coordinates[0]),!!pin);
@@ -52,7 +74,7 @@
     if(!point.every(Number.isFinite) || !g.contains(g.project(point,center),ring.map(p=>g.project(p,center)))) {
       $('pin-status').textContent='Tap inside the green. Pin position was kept.';return;
     }
-    pin=point;drawPinEditor();render();
+    pin=point;drawPinEditor();render();track('pin_set',{hole:selected.properties.hole});
   }
   // Size and orientation have their own sticky boundary, separate from near mode.
   function onGreenMode(location,ring,previous) {
@@ -99,23 +121,27 @@
       logMapSwitch(showGreen,result.center,reason);
       if(showGreen) view.render($('minimap-panel'),{player:location,ring:selected.geometry.coordinates[0],onGreen,approachBearing:selected.properties.demoBearing,terrain:terrainProvider.getGreen(`way/${selected.properties.osm_id}`,selected.geometry.coordinates[0])});
     } catch (error) { hideNumbers('Location or map error'); $('status').textContent = 'Could not calculate this yardage. Choose another hole, or reload the page.'; }
+    trackScreen();
   }
   $('gps').addEventListener('click', () => {
-    stopGPS(); mode = 'gps'; lastError = ''; render();
-    if (!window.isSecureContext) { lastError = 'GPS needs HTTPS on a phone, or localhost on this computer. Open a secure URL, or use Desk Demo.'; render(); return; }
-    if (!navigator.geolocation) { lastError = 'This browser has no GPS access. Use a browser with location support, or Desk Demo.'; render(); return; }
+    stopGPS(); mode = 'gps'; lastError = ''; render();track('gps_started',{});
+    if (!window.isSecureContext) { track('gps_error',{category:'insecure_context'});lastError = 'GPS needs HTTPS on a phone, or localhost on this computer. Open a secure URL, or use Desk Demo.'; render(); return; }
+    if (!navigator.geolocation) { track('gps_error',{category:'unsupported'});lastError = 'This browser has no GPS access. Use a browser with location support, or Desk Demo.'; render(); return; }
     requestedAt=Date.now();const generation=watchGeneration;
     try { watch = navigator.geolocation.watchPosition(position => { if(mode !== 'gps' || generation!==watchGeneration) return; fix = position; lastError = ''; render(); }, error => {
       if(mode !== 'gps' || generation!==watchGeneration) return;
       fix = null;
+      track('gps_error',{category:error.code===1?'permission_denied':error.code===3?'timeout':'unavailable'});
       lastError = error.code === 1 ? 'Location permission is blocked. Allow location for this page in your browser settings, or use Desk Demo.' : error.code === 3 ? 'GPS timed out. Move into open sky and tap Use My GPS to retry, or use Desk Demo.' : 'GPS location is unavailable. Move into open sky and tap Use My GPS to retry, or use Desk Demo.';
       render();
     }, {enableHighAccuracy:true});
-    } catch(error) { lastError='GPS location is unavailable. Activate again to retry, or use Desk Demo.';render(); }
+    } catch(error) { track('gps_error',{category:'unavailable'});lastError='GPS location is unavailable. Activate again to retry, or use Desk Demo.';render(); }
   });
   $('demo').addEventListener('click', () => { stopGPS(); mode = 'demo'; lastError = ''; render(); });
   $('hole').addEventListener('change', () => {
+    const previousHole=selected.properties.hole;
     selected = course.features.find(f => String(f.properties.hole) === $('hole').value);
+    if(selected.properties.hole!==previousHole)track('hole_changed',{hole:selected.properties.hole});
     nearGreen=false;onGreen=false;pin=null;drawPinEditor();
     demoBearing = selected.properties.demoBearing; $('bearing').value = Math.round(demoBearing); $('bearing-value').textContent = 'From the fairway'; render();
   });
@@ -123,7 +149,9 @@
   $('bearing').addEventListener('input', () => { demoBearing = Number($('bearing').value); $('bearing-value').textContent = `${demoBearing}° from north`; render(); });
   $('bearing').value = Math.round(demoBearing);
   $('green-demo').addEventListener('click',()=>{
+    const previousHole=selected.properties.hole;
     stopGPS();mode='demo';lastError='';selected=course.features[0];$('hole').value='1';nearGreen=false;onGreen=false;pin=null;
+    if(selected.properties.hole!==previousHole)track('hole_changed',{hole:selected.properties.hole});
     $('distance').value='20';$('distance-value').textContent='20 yd';demoBearing=selected.properties.demoBearing;$('bearing').value=Math.round(demoBearing);$('bearing-value').textContent='From the fairway';drawPinEditor();render();
   });
   function setLighting() { document.querySelector('.lens').dataset.lighting=$('lighting').value; }
@@ -141,7 +169,8 @@
     const delta={ArrowUp:[0,1],ArrowDown:[0,-1],ArrowLeft:[-1,0],ArrowRight:[1,0]}[event.key];
     if(!delta)return;event.preventDefault();setPin(g.unproject(delta,pin || g.center(selected.geometry.coordinates[0])));
   });
-  $('pin-center').addEventListener('click',()=>{pin=null;drawPinEditor();render();});
+  $('pin-center').addEventListener('click',()=>{pin=null;drawPinEditor();render();track('pin_set',{hole:selected.properties.hole});});
+  $('pin-editor').addEventListener('toggle',trackScreen);
   if(params.get('light')==='bright')$('lighting').value='bright';
   const lensOnly=!params.has('phone') && !document.body.classList.contains('phone-preview');
   function fieldSample(type,direction) {
@@ -163,7 +192,7 @@
       const row=fieldSample('switch',showMap?'to-map':'to-yardage');
       row.reason=reason;
       if(Number.isFinite(center))row.center=center;
-      fieldLog.append(row);
+      appendFieldLog(row);
       updateFieldLog();
     }
     loggedMap=showMap;
@@ -188,7 +217,7 @@
     document.querySelector('.controls').append(panel);
     $('field-mark').addEventListener('click',()=>{
       if(mode!=='gps' || !fix)fieldMessage='Use My GPS and wait for a fix before marking.';
-      else { fieldLog.append(fieldSample('mark'));fieldMessage='Mark saved.'; }
+      else { appendFieldLog(fieldSample('mark'));fieldMessage='Mark saved.'; }
       updateFieldLog();
     });
     $('field-drift').addEventListener('click',()=>{
@@ -199,7 +228,7 @@
       driftRemaining=60;fieldMessage='';
       driftTimer=setInterval(()=>{
         if(mode!=='gps' || !fix) { cancelDrift();return; }
-        fieldLog.append(fieldSample('drift'));driftRemaining--;
+        appendFieldLog(fieldSample('drift'));driftRemaining--;
         if(driftRemaining===0) { clearInterval(driftTimer);driftTimer=null;fieldMessage='Drift complete.'; }
         updateFieldLog();
       },1000);
@@ -267,4 +296,6 @@
       $('distance').dispatchEvent(new Event('input'));
     }
   } else render();
+  window.addEventListener('rv-analytics-ready',startAnalytics,{once:true});
+  startAnalytics();
 })();
